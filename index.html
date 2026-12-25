@@ -393,8 +393,10 @@ navigator.getBattery?.().then(b => { battery = b; gauges(); b.onlevelchange = b.
 navigator.storage?.estimate?.().then(e => { if (e.quota) { free = 1 - e.usage / e.quota; gauges(); } }).catch(() => {});
 
 /* ---------- Tools FAITH can use ---------- */
+// A timeout that doesn't hand the browser an abort signal, which some embedded previews can't pass along
+const timed = (url, ms, options) => { let t; return Promise.race([fetch(url, options), new Promise((_, no) => { t = setTimeout(() => no(Object.assign(new Error("it took too long"), { name: "TimeoutError" })), ms); })]).finally(() => clearTimeout(t)); };
 async function getJSON(url, params) {
-  const r = await fetch(url + "?" + new URLSearchParams(params), { signal: AbortSignal.timeout(12000) });
+  const r = await timed(url + "?" + new URLSearchParams(params), 12000);
   if (!r.ok) throw new Error("service returned " + r.status);
   return r.json();
 }
@@ -440,8 +442,8 @@ Now: ${new Date().toString()}\nHome city: ${settings.city || "not set"}\nTimers:
 async function callGemini(contents, plain) {
   let r;
   try {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`, {
-      method: "POST", signal: AbortSignal.timeout(45000),
+    r = await timed(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`, 45000, {
+      method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
       body: JSON.stringify(plain ? { contents } : { systemInstruction: { parts: [{ text: system() }] }, contents, tools: [{ functionDeclarations: DECLARATIONS }] })
     });
@@ -515,8 +517,8 @@ let resting = 0, live = false;
 async function fetchVoice(text, name) {
   let last;
   for (const model of ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]) for (const styled of [true, false]) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: "POST", signal: AbortSignal.timeout(20000), headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
+    const r = await timed(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, 20000, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
       body: JSON.stringify({ contents: [{ role: "user", parts: [{ text, ...(styled && { speech_metadata: { style: STYLE } }) }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: name } } } } })
     });
     if (r.ok) { const d = (await r.json()).candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData; if (d) return toSound(d); last = new Error("no sound came back"); break; }
