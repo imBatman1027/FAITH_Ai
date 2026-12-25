@@ -189,7 +189,7 @@ dialog::backdrop{background:#2a0206d9}dialog h2{font-size:20px}
   <label class="check"><input type="checkbox" id="follow"> Listen again after each spoken reply</label>
   <label class="check"><input type="checkbox" id="mute"> Mute spoken replies</label>
   <ul id="checks" aria-live="polite"></ul>
-  <div class="end"><button id="check">Check voice</button><button id="test">Say hello</button><button class="primary" id="close">Done</button></div>
+  <div class="end"><button id="check">Check voice</button><button id="test">Hear her voice</button><button class="primary" id="close">Done</button></div>
 </dialog>
 <script>
 "use strict";
@@ -208,7 +208,8 @@ const ICONS = {
 function icon(n) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS(s.namespaceURI, "path"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "i"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", ICONS[n]); s.append(p); return s; }
 
 const zoneCity = (Intl.DateTimeFormat().resolvedOptions().timeZone || "").split("/").pop().replace(/_/g, " ");
-const settings = Object.assign({ key: "", model: "gemini-3.5-flash-lite", lang: "en-US", voice: "", follow: false, mute: false, hear: "auto", city: zoneCity === "UTC" ? "" : zoneCity }, store.get("settings", {}));
+const settings = Object.assign({ key: "", model: "gemini-3.5-flash-lite", lang: "en-US", voice: "g:Sulafat", follow: false, mute: false, hear: "auto", city: zoneCity === "UTC" ? "" : zoneCity }, store.get("settings", {}));
+if (!settings.natural) { settings.natural = true; settings.voice ||= "g:Sulafat"; }   // move earlier installs to the natural voice once
 const lists = { notes: store.get("notes", []), memory: store.get("memory", []) };
 let timers = store.get("timers", []), log = store.get("log", []);   // log: one line per answer, no message text
 let turns = [], weather = null, battery = null, free = null, used = [], stages = store.get("stages", null), heardFor = 0;
@@ -493,7 +494,7 @@ async function handle(text, spoken, shown) {
     const reply = await think(text);
     say("her", reply); record(true);
     const t1 = performance.now(), finished = await speak(reply);
-    if (!settings.mute && synth) stages.speak = Math.round(performance.now() - t1);
+    if (!settings.mute) stages.speak = Math.round(performance.now() - t1);
     store.set("stages", stages); setState("ready");
     if (finished && spoken && listen0 && settings.follow) listen();
   } catch (e) { say("err", e.message); record(false); setState("ready"); }
@@ -507,9 +508,58 @@ function pickVoice() {
   const all = synth.getVoices(), base = settings.lang.slice(0, 2);
   return all.find(v => v.voiceURI === settings.voice) || all.find(v => v.lang.replace("_", "-") === settings.lang && FEMALE.test(v.name)) || all.find(v => v.lang.startsWith(base) && FEMALE.test(v.name));
 }
-function speak(text) {
-  speak.failed = "";
-  if (settings.mute || !synth) { if (!synth) speak.failed = "this browser can't speak"; return Promise.resolve(!!settings.mute); }
+// Natural voices come from Gemini, using the same key. If one can't answer, the tablet's own voice steps in.
+const NATURAL = { Sulafat: "warm", Vindemiatrix: "gentle", Achernar: "soft", Despina: "smooth", Aoede: "breezy", Leda: "youthful", Gacrux: "mature", Kore: "firm" };
+const STYLE = "Warm, relaxed and conversational, with quiet wit. Natural pace, like talking to someone you know well.";
+let resting = 0, live = false;
+async function fetchVoice(text, name) {
+  let last;
+  for (const model of ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]) for (const styled of [true, false]) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST", signal: AbortSignal.timeout(20000), headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text, ...(styled && { speech_metadata: { style: STYLE } }) }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: name } } } } })
+    });
+    if (r.ok) { const d = (await r.json()).candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData; if (d) return toSound(d); last = new Error("no sound came back"); break; }
+    last = Object.assign(new Error("Google returned " + r.status), { status: r.status });
+    if (r.status !== 400) break;           // a 400 may only mean the style note wasn't accepted, so try once without it
+  }
+  throw last;
+}
+async function toSound(d) {
+  const raw = Uint8Array.from(atob(d.data), c => c.charCodeAt(0));
+  if (raw[0] === 82 && raw[1] === 73) return audio.decodeAudioData(raw.buffer);          // "RI…": a WAV file
+  const rate = +(/rate=(\d+)/.exec(d.mimeType || "")?.[1] || 24000), n = raw.length >> 1, v = new DataView(raw.buffer), b = audio.createBuffer(1, n, rate), c = b.getChannelData(0);
+  for (let i = 0; i < n; i++) c[i] = v.getInt16(i * 2, true) / 32768; return b;
+}
+function playSound(sound) {
+  return new Promise(resolve => {
+    const src = audio.createBufferSource(), meter = audio.createAnalyser(), buf = new Float32Array(1024); let on = true; meter.fftSize = 1024; src.buffer = sound; src.connect(meter).connect(audio.destination);
+    const end = ok => { if (!on) return; on = false; live = false; bands.fill(0); clearTimeout(guard); stopSpeaking = () => {}; resolve(ok); };
+    const guard = setTimeout(() => end(false), sound.duration * 1000 + 4000);
+    src.onended = () => end(true); stopSpeaking = () => { end(false); src.stop(); };
+    live = true; (function watch() { if (!on) return; meter.getFloatTimeDomainData(buf); bands = bands.map((_, i) => { let p = 0; for (let j = i * 42; j < i * 42 + 42; j++) p = Math.max(p, Math.abs(buf[j])); return p; }); requestAnimationFrame(watch); })();
+    setState("speaking"); src.start();
+  });
+}
+async function speak(text) {
+  speak.failed = speak.note = "";
+  if (settings.mute) return true;
+  const name = settings.voice.startsWith("g:") && settings.voice.slice(2);
+  if (name && settings.key && navigator.onLine && Date.now() > resting) {
+    try {
+      wakeAudio(); if (audio.state !== "running") await Promise.race([audio.resume(), new Promise(r => setTimeout(r, 500))]);
+      if (audio.state !== "running") throw new Error("the tablet hasn't allowed sound yet");
+      return await playSound(await fetchVoice(text, name));
+    } catch (e) {
+      const full = e.status === 429; resting = Date.now() + (full ? 10 * 60000 : 0);
+      speak.note = full ? "the natural voice has reached its free limit for now" : "the natural voice didn't answer (" + e.message + ")";
+      say("act", "Using the tablet voice: " + speak.note);
+    }
+  }
+  return speakTablet(text);
+}
+function speakTablet(text) {
+  if (!synth) { speak.failed = "this browser can't speak"; return Promise.resolve(false); }
   return new Promise(resolve => {
     const u = new SpeechSynthesisUtterance(text), v = pickVoice(); let begun = false;
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = settings.lang;
@@ -525,8 +575,9 @@ function speak(text) {
   });
 }
 function fillVoices() {
-  const sel = $("#voice"); sel.replaceChildren(new Option("Automatic", ""));
-  (synth?.getVoices() || []).filter(v => /^(en|fil|tl)/i.test(v.lang)).forEach(v => sel.append(new Option(`${v.name} (${v.lang})`, v.voiceURI)));
+  const sel = $("#voice"), nat = el("optgroup"), tab = el("optgroup"); sel.replaceChildren(); nat.label = "Natural, from Google"; tab.label = "On the tablet";
+  Object.entries(NATURAL).forEach(([n, d]) => nat.append(new Option(`${n}, ${d}`, "g:" + n))); tab.append(new Option("Automatic", "")); sel.append(nat, tab);
+  (synth?.getVoices() || []).filter(v => /^(en|fil|tl)/i.test(v.lang)).forEach(v => tab.append(new Option(`${v.name} (${v.lang})`, v.voiceURI)));
   sel.value = settings.voice; if (sel.selectedIndex < 0) sel.value = "";
 }
 if (synth) synth.onvoiceschanged = fillVoices;
@@ -631,7 +682,7 @@ async function checkVoice() {
     line("Microphone", top > .01, top > .01 ? "I can hear you" : "it opened, but stayed silent");
   } catch (e) { line("Microphone", false, MICERR[e.name]?.() || e.message); }
   if (!settings.key) line("Gemini key", false, "none saved yet"); else try { await callGemini([{ role: "user", parts: [{ text: "Say OK." }] }], true); line("Gemini", true, "answered"); } catch (e) { line("Gemini", false, e.message); }
-  settings.mute ? line("Spoken replies", false, "muted in Settings") : line("Spoken replies", await speak("I can speak."), speak.failed || "you should have heard me; if not, raise the media volume");
+  settings.mute ? line("Spoken replies", false, "muted in Settings") : line("Spoken replies", await speak("I can speak."), speak.failed || speak.note || "you should have heard me; if not, raise the media volume");
   if (state === "speaking") setState("ready"); $("#check").disabled = false;
 }
 
@@ -709,7 +760,7 @@ const drawScene = {
     timers.forEach(m => { const a = m.end / 3.6e6 % 1 * TAU - TAU / 4, r = c * Math.min(.92, left(m) / 3600); g.fillStyle = ink("amber"); g.beginPath(); g.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 4, 0, 7); g.fill(); });
     text("Timer radar", 8, H - 6, 14, "#f7c4c1");
     const vw = 128, vx = W - vw - 6, vy = H - 82; g.fillStyle = "rgba(90,6,16,.6)"; g.fillRect(vx, vy, vw, 56); g.strokeStyle = ink("teal", .4); g.strokeRect(vx, vy, vw, 56); const loud = state === "speaking" ? energy : 0;
-    for (let i = 0; i < 24; i++) { const v = state === "listening" ? Math.min(1, bands[i] * 4) : loud * Math.abs(Math.sin(i * 1.3 + t * 8) * Math.sin(i * .4 - t * 5)), n = 1 + Math.round(v * 9); for (let j = 0; j < 10; j++) { g.fillStyle = ink("white", j < n ? 1 : .13); g.fillRect(vx + 5 + i * 5, vy + 5 + j * 4.8, 2.6, 2.8); } } text("Voice", W - 6, H - 6, 14, "#f7c4c1", "right");
+    for (let i = 0; i < 24; i++) { const v = state === "listening" || live ? Math.min(1, bands[i] * 4) : loud * Math.abs(Math.sin(i * 1.3 + t * 8) * Math.sin(i * .4 - t * 5)), n = 1 + Math.round(v * 9); for (let j = 0; j < 10; j++) { g.fillStyle = ink("white", j < n ? 1 : .13); g.fillRect(vx + 5 + i * 5, vy + 5 + j * 4.8, 2.6, 2.8); } } text("Voice", W - 6, H - 6, 14, "#f7c4c1", "right");
   },
 
   reactor(t, k) {
@@ -866,7 +917,7 @@ for (const id of ["follow", "mute"]) { $("#" + id).checked = settings[id]; $("#"
 $("#open").onclick = openSettings;
 $("#close").onclick = () => $("#settings").close();
 $("#settings").onclose = () => { if (state === "ready") setState("ready", settings.key ? "" : "Add your Gemini key first"); };
-$("#test").onclick = () => { if (state !== "ready") return; if (!settings.key) return $("#key").focus(); $("#settings").close(); handle("Introduce yourself in one sentence.", false); };
+$("#test").onclick = async () => { wakeAudio(); if (state !== "ready") return; const b = $("#test"); b.disabled = true; b.textContent = "One moment…"; await speak("Hello, I'm FAITH. This is how I sound now."); setState("ready", settings.key ? "" : "Add your Gemini key first"); b.disabled = false; b.textContent = "Hear her voice"; };
 $("#full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {});
 
 async function keepAwake() { try { if (document.visibilityState === "visible") await navigator.wakeLock?.request("screen"); } catch {} }
