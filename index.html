@@ -100,6 +100,18 @@ body:not([data-scene=core]) .core:not(.map),body:not([data-scene=reactor]) .reac
 .foot button{min-height:40px;padding:0 9px;font:14px Data;color:var(--soft);background:none;border-color:transparent}
 #add{display:flex;gap:6px;padding:0 74px 0 12px}
 
+.panel{transition:transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .45s,background .45s,border-color .45s}
+.panel.lit{z-index:3;transform:scale(1.035);background:#c21524;border-color:#fff;box-shadow:0 0 30px #ffffff80}
+#brief{position:absolute;left:0;right:0;bottom:0;padding:0 14px 10px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+#fact span,#fact small{display:block;font-size:16px;line-height:1.3;color:var(--soft)}#fact b{display:block;font:400 clamp(44px,8.4vh,66px)/1.02 Data,monospace}#fact b.long{font-size:clamp(28px,5vh,40px)}
+#caption{margin:0;max-width:30em;font:600 clamp(20px,3.5vh,27px)/1.42 system-ui,sans-serif;text-wrap:balance;min-height:2.84em}
+#caption span{color:#ffc9c5a6;border-radius:5px;transition:color .16s,background .16s}#caption .said{color:#fff}#caption .num.said{background:#fff;color:var(--ink);padding:0 6px;margin:0 -2px}
+#choices{display:flex;gap:10px;pointer-events:auto}#choices button{min-width:96px}
+.wcard{align-self:stretch;flex:none;display:flex;align-items:center;gap:14px;text-align:left;padding:9px 14px;border-radius:8px;border-color:#fff;background:#a81220;font-family:Data,monospace}
+.wcard canvas{width:52px;height:52px;flex:none}.wcard b{font-weight:400;font-size:30px;line-height:1;margin-right:9px}.wcard span{font-size:17px}.wcard small{display:block;font-size:15px;color:var(--soft);margin-top:3px}
+[data-scene=weather] .left .panel:first-child{cursor:pointer}
+@media (prefers-reduced-motion:reduce){.panel,#caption span{transition:none}}
+
 .answer{flex:1;display:flex;flex-direction:column;border-radius:12px;background:linear-gradient(200deg,#b81422,#7d0b17 45%,#5a0610);padding:0;border-color:#ffffffa0;overflow:hidden}
 .answer::before,.answer::after{display:none}
 .answer h2{padding:12px 16px 10px;margin:0;border-bottom:1px solid #ffffffa0;color:var(--violet)}
@@ -164,6 +176,7 @@ dialog::backdrop{background:#2a0206d9}dialog h2{font-size:20px}
 <section class="stage" aria-label="FAITH">
   <canvas aria-hidden="true"></canvas>
   <button id="talk" class="on core map" aria-label="Talk"><b>FAITH</b><span></span></button>
+  <div id="brief" hidden><div id="fact" hidden aria-hidden="true"><span id="flabel"></span><b id="value"></b><small id="fsub"></small></div><p id="caption" aria-hidden="true"></p><div id="choices"></div></div>
   <div id="fan" class="map"><ul id="rows"></ul><form id="add"><input autocomplete="off"><button class="primary">Add</button></form></div>
 </section>
 <main class="col right">
@@ -241,10 +254,12 @@ function openSettings() { if (!$("#settings").open) $("#settings").showModal(); 
 function needKey() { setState("ready", "Add your Gemini key first"); openSettings(); $("#key").focus(); }
 
 /* ---------- Views and nodes ---------- */
-const SCENES = { core: "Core", reactor: "Reactor", helix: "Helix", signal: "Signal", map: "Map" };
+const SCENES = { core: "Core", weather: "Weather", reactor: "Reactor", helix: "Helix", signal: "Signal", map: "Map" };
 let scene = "core", enter = 0, selected = "notes", filter = "open";
 Object.entries(SCENES).forEach(([id, name]) => { const b = el("button"); b.append(icon(id), el("span", "", name)); b.title = name; b.setAttribute("aria-label", name); b.dataset.go = id; b.onclick = () => go(id); $("nav").append(b); });
 function go(id) {
+  if (brief.on) shutBrief();
+  if (id === "map" || id === "weather") brief.tilt = 1;
   if (scene !== id) { enter = 0; if (!still.matches) document.querySelectorAll('.panel,.tiles div,#strip').forEach((p, i) => p.animate([{ clipPath: 'inset(0 100% 0 0)', opacity: .2 }, { clipPath: 'inset(-4px -4px -4px -4px)', opacity: 1 }], { duration: 420, delay: i * 45, fill: 'backwards', easing: 'cubic-bezier(.2,.8,.2,1)' })); }
   scene = document.body.dataset.scene = id; store.set("scene", id);
   document.querySelectorAll("[data-go]").forEach(b => b.setAttribute("aria-pressed", b.dataset.go === id));
@@ -264,7 +279,7 @@ const NODES = [
 NODES.forEach(n => {
   n.el = el("button", "node on core"); n.num = el("b"); n.el.append(n.num, n.name);
   n.card = el("button", "card on map"); n.big = el("b"); n.card.append(icon(n.id), n.big, el("span", "", n.name));
-  n.el.onclick = n.card.onclick = () => select(n.id);
+  n.card.onclick = () => select(n.id); n.el.onclick = () => { if (n.id !== "weather") return select(n.id); shown = null; go("weather"); };
   $(".stage").append(n.el, n.card);
 });
 const PARTS = [
@@ -403,7 +418,7 @@ async function getJSON(url, params) {
 async function fetchWeather(city) {
   const p = (await getJSON("https://geocoding-api.open-meteo.com/v1/search", { name: city, count: 1 })).results?.[0];
   if (!p) return null;
-  const w = await getJSON("https://api.open-meteo.com/v1/forecast", { latitude: p.latitude, longitude: p.longitude, current: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m", daily: "temperature_2m_max,temperature_2m_min,precipitation_probability_max", hourly: "temperature_2m,precipitation_probability", forecast_hours: 24, forecast_days: 2, timezone: "auto" });
+  const w = await getJSON("https://api.open-meteo.com/v1/forecast", { latitude: p.latitude, longitude: p.longitude, current: "temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m", daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset", hourly: "temperature_2m,precipitation_probability", forecast_hours: 24, forecast_days: 7, timezone: "auto" });
   return { place: p.name + (p.country ? ", " + p.country : ""), current: w.current, daily: w.daily, hourly: w.hourly };
 }
 async function loadWeather() {
@@ -415,14 +430,14 @@ async function loadWeather() {
 setInterval(loadWeather, 30 * 60000);
 const S = { type: "STRING" }, N = { type: "NUMBER" };
 const TOOLS = {
-  add_note: { about: "Save a task, to-do or note.", props: { text: S }, need: ["text"], done: "Task saved", run: a => { addItem("notes", a.text); select("notes"); return "Saved."; } },
-  read_notes: { about: "Read the user's tasks and notes, open and finished.", done: "Tasks opened", run: () => { select("notes"); return lists.notes.slice(-30).map(n => `${n.done ? "finished" : "open"}, ${n.at}: ${n.text}`).join("\n") || "There are no tasks."; } },
-  complete_note: { about: "Mark one open task as finished. Give words from the task.", props: { text: S }, need: ["text"], done: "Task finished", run: a => { const q = a.text.toLowerCase(), hits = lists.notes.filter(n => !n.done && n.text.toLowerCase().includes(q)); if (hits.length !== 1) return hits.length ? "Several match, ask which: " + hits.map(n => n.text).join("; ") : "No open task matches. Open tasks: " + (lists.notes.filter(n => !n.done).map(n => n.text).join("; ") || "none"); mark(hits[0], true); select("notes"); return "Finished: " + hits[0].text; } },
-  remember: { about: "Permanently remember a fact about the user, only when they ask.", props: { fact: S }, need: ["fact"], done: "Added to memory", run: a => { addItem("memory", a.fact); select("memory"); return "Remembered."; } },
-  set_timer: { about: "Start a countdown timer of up to 24 hours.", props: { minutes: N, label: S }, need: ["minutes"], done: "Timer started", run: a => { const m = addTimer(a.minutes, a.label); select("timers"); return `Timer started for ${m} minutes.`; } },
-  get_weather: { about: "Get the weather now, today and tomorrow for a city. Use the home city if the user names none.", props: { city: S }, need: ["city"], done: "Weather checked", run: async a => { const w = await fetchWeather(a.city); return w ? JSON.stringify({ ...w, hourly: undefined, sky: SKY(w.current.weather_code), units: "Celsius, km/h, percent" }) : "No place found with that name."; } },
+  add_note: { about: "Save a task, to-do or note.", props: { text: S }, need: ["text"], done: "Task saved", run: a => { addItem("notes", a.text); return "Saved."; } },
+  read_notes: { about: "Read the user's tasks and notes, open and finished.", done: "Tasks opened", run: () => { return lists.notes.slice(-30).map(n => `${n.done ? "finished" : "open"}, ${n.at}: ${n.text}`).join("\n") || "There are no tasks."; } },
+  complete_note: { about: "Mark one open task as finished. Give words from the task.", props: { text: S }, need: ["text"], done: "Task finished", run: a => { const q = a.text.toLowerCase(), hits = lists.notes.filter(n => !n.done && n.text.toLowerCase().includes(q)); if (hits.length !== 1) return hits.length ? "Several match, ask which: " + hits.map(n => n.text).join("; ") : "No open task matches. Open tasks: " + (lists.notes.filter(n => !n.done).map(n => n.text).join("; ") || "none"); mark(hits[0], true); return "Finished: " + hits[0].text; } },
+  remember: { about: "Permanently remember a fact about the user, only when they ask.", props: { fact: S }, need: ["fact"], done: "Added to memory", run: a => { addItem("memory", a.fact); return "Remembered."; } },
+  set_timer: { about: "Start a countdown timer of up to 24 hours.", props: { minutes: N, label: S }, need: ["minutes"], done: "Timer started", run: a => { const m = addTimer(a.minutes, a.label); return `Timer started for ${m} minutes.`; } },
+  get_weather: { about: "Get the weather now and the 7-day forecast for a city, and draw it on screen: an animated sky, the next 24 hours and the week. Use this for every weather question. Use the home city if the user names none.", props: { city: S }, need: ["city"], done: "Weather checked", run: async a => { const w = await fetchWeather(a.city); if (w) { shown = w; weatherCard(w); } return w ? JSON.stringify({ place: w.place, now: { ...w.current, sky: SKY(w.current.weather_code) }, days: w.daily.time.map((t, i) => ({ day: dayName(t, "long"), date: t, sky: SKY(w.daily.weather_code[i]), low: w.daily.temperature_2m_min[i], high: w.daily.temperature_2m_max[i], rain_chance: w.daily.precipitation_probability_max[i] })), rain_chance_next_24_hours: w.hourly.precipitation_probability, on_screen: "The full forecast is already drawn. Say only the highlights.", units: "Celsius, km/h, percent" }) : "No place found with that name."; } },
   offer_website: {
-    about: "Show a button the user can tap to open a website. This does not open it by itself.", props: { url: S }, need: ["url"], done: "Link ready",
+    about: "Show a button the user can tap to open a website. This does not open it by itself. Never use it for weather.", props: { url: S }, need: ["url"], done: "Link ready",
     run: a => {
       const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(a.url) ? a.url : "https://" + a.url);
       if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("only web addresses are allowed");
@@ -436,7 +451,7 @@ const DECLARATIONS = Object.entries(TOOLS).map(([name, t]) => ({ name, descripti
 /* ---------- Brain ---------- */
 function system() {
   const facts = lists.memory.map(m => "- " + m.text).join("\n");
-  return `You are FAITH, short for Female Autonomous Infrastructure Telecommunication Hub: a warm, composed, quietly witty assistant running on the user's tablet. You refer to yourself as she if it comes up. Replies are spoken aloud: use one to three short sentences, with no markdown, lists or emoji. Reply in the language the user speaks. Use a tool when it beats guessing, and never claim you did something unless a tool confirmed it. You cannot delete tasks, stop timers or control other apps; the user can do the first two on screen. You cannot look up live news.
+  return `You are FAITH, short for Female Autonomous Infrastructure Telecommunication Hub: a warm, composed, quietly witty assistant running on the user's tablet. You refer to yourself as she if it comes up. Replies are spoken aloud: use one to three short sentences, with no markdown, lists or emoji. When asked to explain something, use four to seven short sentences instead, one idea in each, building step by step. Your words appear on screen as you say them, so in an explanation begin each sentence with [[label|value]], where the label is two or three words and the value is the key figure or word of that sentence, for example: [[Distance|150 million km]] Sunlight crosses about 150 million kilometres to reach us. The brackets are shown, not spoken. Only use figures you are sure of. Reply in the language the user speaks. Use a tool when it beats guessing, and never claim you did something unless a tool confirmed it. You cannot delete tasks, stop timers or control other apps; the user can do the first two on screen. You cannot look up live news.
 Now: ${new Date().toString()}\nHome city: ${settings.city || "not set"}\nTimers: ${timers.map(t => t.label + " " + count(left(t)) + " left").join(", ") || "none"}` + (facts ? `\nFacts about the user:\n${facts}` : "");
 }
 async function callGemini(contents, plain) {
@@ -485,21 +500,23 @@ async function think(text) {
   }
   throw new Error("I got stuck on that one. Try asking a simpler way.");
 }
-async function handle(text, spoken, shown) {
+async function handle(text, spoken, label) {
   text = text.trim();
   if (!text || state === "thinking") return;
   if (!settings.key) return needKey();
-  const listen0 = heardFor, t0 = performance.now(); heardFor = 0; used = [];
+  const run = ++brief.run, listen0 = heardFor, t0 = performance.now(); heardFor = 0; used = [];
   const record = ok => { const ms = Math.round(performance.now() - t0); log.push({ t: Date.now(), ms, src: listen0 ? "Voice" : "Typed", tools: used, ok }); log = log.slice(-500); store.set("log", log); stages = { listen: listen0, think: ms, speak: 0 }; refresh(); };
-  say("me", shown || text); setState("thinking");
+  say("me", label || text); setState("thinking");
+  openBrief(); brief.show = "orb"; brief.done = 0; brief.beat = -1; $("#choices").replaceChildren(); light(null); setFact(null); caption(label || text, true);
   try {
     const reply = await think(text);
-    say("her", reply); record(true);
-    const t1 = performance.now(), finished = await speak(reply);
+    const beats = plan(reply);
+    say("her", beats.map(b => b.text).join(" ")); record(true);
+    const t1 = performance.now(), finished = await present(beats, run); if (brief.run !== run) return;
     if (!settings.mute) stages.speak = Math.round(performance.now() - t1);
     store.set("stages", stages); setState("ready");
     if (finished && spoken && listen0 && settings.follow) listen();
-  } catch (e) { say("err", e.message); record(false); setState("ready"); }
+  } catch (e) { if (brief.run !== run) return; shutBrief(); go(scene); say("err", e.message); record(false); setState("ready"); }
 }
 
 /* ---------- Voice ---------- */
@@ -533,17 +550,17 @@ async function toSound(d) {
   const rate = +(/rate=(\d+)/.exec(d.mimeType || "")?.[1] || 24000), n = raw.length >> 1, v = new DataView(raw.buffer), b = audio.createBuffer(1, n, rate), c = b.getChannelData(0);
   for (let i = 0; i < n; i++) c[i] = v.getInt16(i * 2, true) / 32768; return b;
 }
-function playSound(sound) {
+function playSound(sound, at) {
   return new Promise(resolve => {
     const src = audio.createBufferSource(), meter = audio.createAnalyser(), buf = new Float32Array(1024); let on = true; meter.fftSize = 1024; src.buffer = sound; src.connect(meter).connect(audio.destination);
     const end = ok => { if (!on) return; on = false; live = false; bands.fill(0); clearTimeout(guard); stopSpeaking = () => {}; resolve(ok); };
     const guard = setTimeout(() => end(false), sound.duration * 1000 + 4000);
     src.onended = () => end(true); stopSpeaking = () => { end(false); src.stop(); };
-    live = true; (function watch() { if (!on) return; meter.getFloatTimeDomainData(buf); bands = bands.map((_, i) => { let p = 0; for (let j = i * 42; j < i * 42 + 42; j++) p = Math.max(p, Math.abs(buf[j])); return p; }); requestAnimationFrame(watch); })();
+    const t0 = audio.currentTime + (audio.outputLatency || 0); live = true; (function watch() { if (!on) return; at?.(Math.max(0, Math.min(1, (audio.currentTime - t0) / sound.duration))); meter.getFloatTimeDomainData(buf); bands = bands.map((_, i) => { let p = 0; for (let j = i * 42; j < i * 42 + 42; j++) p = Math.max(p, Math.abs(buf[j])); return p; }); requestAnimationFrame(watch); })();
     setState("speaking"); src.start();
   });
 }
-async function speak(text) {
+async function speak(text, at, ready, run) {
   speak.failed = speak.note = "";
   if (settings.mute) return true;
   const name = settings.voice.startsWith("g:") && settings.voice.slice(2);
@@ -551,24 +568,27 @@ async function speak(text) {
     try {
       wakeAudio(); if (audio.state !== "running") await Promise.race([audio.resume(), new Promise(r => setTimeout(r, 500))]);
       if (audio.state !== "running") throw new Error("the tablet hasn't allowed sound yet");
-      return await playSound(await fetchVoice(text, name));
+      const sound = await (ready || fetchVoice(text, name)); if (run && brief.run !== run) return false;
+      return await playSound(sound, at);
     } catch (e) {
+      if (run && brief.run !== run) return false;
       const full = e.status === 429; resting = Date.now() + (full ? 10 * 60000 : 0);
       speak.note = full ? "the natural voice has reached its free limit for now" : "the natural voice didn't answer (" + e.message + ")";
       say("act", "Using the tablet voice: " + speak.note);
     }
   }
-  return speakTablet(text);
+  return speakTablet(text, at);
 }
-function speakTablet(text) {
+function speakTablet(text, at) {
   if (!synth) { speak.failed = "this browser can't speak"; return Promise.resolve(false); }
   return new Promise(resolve => {
     const u = new SpeechSynthesisUtterance(text), v = pickVoice(); let begun = false;
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = settings.lang;
-    const end = (ok, why) => { clearTimeout(guard); clearTimeout(late); stopSpeaking = () => {}; if (why) { speak.failed = why; say("err", "I couldn't speak that aloud: " + why + "."); } resolve(ok); };
+    let t0 = 0, heard = 0, talking = true; const follow = () => { if (!talking) return; at?.(Math.min(1, Math.max(heard, (performance.now() - t0) / (text.length * 68)))); requestAnimationFrame(follow); };
+    const end = (ok, why) => { talking = false; clearTimeout(guard); clearTimeout(late); stopSpeaking = () => {}; if (why) { speak.failed = why; say("err", "I couldn't speak that aloud: " + why + "."); } resolve(ok); };
     const guard = setTimeout(() => end(false), 9000 + text.length * 120);   // some engines never report the end
     const late = setTimeout(() => { if (!begun && !synth.speaking) { synth.cancel(); end(false, "the tablet's voice didn't start. Check that Speech Services by Google is enabled"); } }, 5000);
-    u.onstart = () => { begun = true; }; u.onend = () => end(true); u.onerror = e => end(false, /cancel|interrupt/.test(e.error) ? "" : "the tablet reported “" + e.error + "”");
+    u.onstart = () => { begun = true; t0 = performance.now(); follow(); }; u.onboundary = e => { heard = e.charIndex / text.length; t0 = performance.now() - heard * text.length * 68; }; u.onend = () => end(true); u.onerror = e => end(false, /cancel|interrupt/.test(e.error) ? "" : "the tablet reported “" + e.error + "”");
     stopSpeaking = () => { end(false); synth.cancel(); };
     speak.current = u; setState("speaking");
     // Chrome on Android drops speech queued right after a cancel, so only cancel when needed and leave a gap
@@ -660,7 +680,7 @@ function dictate() {     // the tablet's own speech recognition
 }
 $("#talk").onclick = $("#mic").onclick = () => {
   wakeAudio();
-  if (state === "speaking") stopSpeaking();
+  if (state === "speaking") halt();
   else if (state === "listening") { if (take) take.chunks.length ? hear(true) : (closeMic(), setState("ready")); else { const e = ear; e?.stop(); setTimeout(() => { if (state === "listening" && ear === e) { ear = null; e?.abort(); setState("ready"); } }, 2500); } }
   else if (state === "ready") settings.key ? listen() : needKey();
 };
@@ -668,7 +688,7 @@ $("#compose").onsubmit = e => {
   e.preventDefault(); wakeAudio(); if (state === "thinking") return;
   const t = $("#typed").value; if (!t.trim()) return;
   if (state === "listening") { closeMic(); const x = ear; ear = null; x?.abort(); setState("ready"); }
-  if (state === "speaking") stopSpeaking();
+  if (state === "speaking") halt();
   if (settings.key) $("#typed").value = "";
   setTimeout(() => handle(t, false), 0);
 };
@@ -898,13 +918,178 @@ function curve(x1, y1, x2, y2) { const m = (x2 - x1) * .55; g.beginPath(); g.mov
 new ResizeObserver(() => { W = stage.clientWidth; H = stage.clientHeight; D = Math.min(devicePixelRatio || 1, 2); canvas.width = W * D; canvas.height = H * D; layers = null; prev = 0; gauges(); }).observe(stage);
 function draw(ms) {
   requestAnimationFrame(draw);
-  if (!W || ms - prev < (still.matches ? 500 : enter < 1 || state !== "ready" ? 15 : 32)) return;    // slower when idle, to save battery
+  if (!W || ms - prev < (still.matches ? 500 : enter < 1 || brief.on || state !== "ready" ? 15 : 32)) return;    // slower when idle, to save battery
   const dt = Math.min(60, ms - prev); prev = ms; enter = still.matches ? 1 : Math.min(1, enter + dt / 700);
   energy += ({ ready: .1, listening: Math.min(1, .12 + level * 9), thinking: .4, speaking: 1 }[state] - energy) * (1 - Math.exp(-dt / 120));
   if (!still.matches) spin += dt * (state === "thinking" ? .002 : .00025 + energy * .0004);
-  g.setTransform(D, 0, 0, D, 0, 0); g.clearRect(0, 0, W, H); drawScene[scene](still.matches ? 1 : ms / 1000, 1 - Math.pow(1 - enter, 3));
+  g.setTransform(D, 0, 0, D, 0, 0); g.clearRect(0, 0, W, H); const now = still.matches ? 1 : ms / 1000; brief.on ? drawBrief(now, dt) : drawScene[scene](now, 1 - Math.pow(1 - enter, 3), dt);
 }
 requestAnimationFrame(draw);
+
+/* ---------- Presenting: what FAITH shows while she talks ---------- */
+const brief = { run: 0, on: false, beats: [], beat: -1, show: "orb", tilt: 0, done: 0, timer: 0 };
+let shown = null;       // shown: the forecast she last talked about
+const PANEL = { weather: ".left .panel", tasks: ".tasks" };
+function openBrief() { clearTimeout(brief.timer); if (brief.on) return; brief.on = true; document.body.dataset.scene = "brief"; $("#brief").hidden = false; }
+function shutBrief() { clearTimeout(brief.timer); brief.on = false; $("#brief").hidden = true; $("#choices").replaceChildren(); light(null); }
+function light(show) { document.querySelectorAll(".lit").forEach(p => p.classList.remove("lit")); if (show === "weather" && shown && weather && shown.place !== weather.place) return; if (PANEL[show]) $(PANEL[show])?.classList.add("lit"); }
+function settle(next, wait) { clearTimeout(brief.timer); brief.timer = setTimeout(() => { if (!brief.on) return; if (state !== "ready") return settle(next, 2000); shutBrief(); go(next); }, wait); }
+function halt() { brief.run++; stopSpeaking(); setState("ready"); if (brief.on) settle(scene, 2500); }
+const naturalName = () => settings.voice.startsWith("g:") && settings.key && navigator.onLine && Date.now() > resting && !settings.mute ? settings.voice.slice(2) : "";
+function caption(text, mine) { $("#caption").className = mine ? "mine" : ""; $("#caption").replaceChildren(...text.split(" ").flatMap(w => [el("span", (mine ? "said" : "") + (!mine && /\d/.test(w) ? " num" : ""), w), " "])); }
+
+// One beat per sentence. FAITH can put a key word on screen by starting a sentence with [[label|value]].
+function plan(reply) {
+  const parts = reply.replace(/\s+/g, " ").trim().split(/(?<=[.!?。！？])\s+(?=\S)/), beats = []; let last = null;
+  for (const raw of parts) {
+    const m = raw.match(/\[\[([^|\]]*)\|([^\]]*)\]\]/), text = raw.replace(/\[\[[^\]]*\]\]/g, "").replace(/\[\[|\]\]/g, "").replace(/\s+/g, " ").trim(); if (!text) continue;
+    const sky = used.includes("get_weather") && shown && /\b(weather|forecast|degrees?|rain\w*|humid\w*|sunny|sunshine|cloud\w*|wind\w*|temperatures?|thunder\w*|storm\w*|warm\w*|hot|cool\w*|umbrella|panahon|ulan|mainit|maulan|payong)\b|°/i.test(text);
+    const show = sky ? "weather" : /\btimers?\b|\balarm/i.test(text) && timers.length ? "timers" : /\btasks?\b|to-?do|gawain/i.test(text) ? "tasks" : /\bremember|\bmemory|tandaan/i.test(text) ? "memory" : m ? "idea" : last || ({ get_weather: shown && "weather", read_notes: "tasks", add_note: "tasks", complete_note: "tasks", set_timer: "timers", remember: "memory" }[used.at(-1)] || "orb");
+    beats.push({ text, show, tag: m && { label: m[1].trim().slice(0, 34), value: m[2].trim().slice(0, 26) } }); last = show;
+  }
+  return beats.length ? beats : [{ text: "Done.", show: "orb" }];
+}
+function factFor(b) {
+  const t = b.text;
+  if (b.show === "weather" && shown) {
+    const c = shown.current, d = shown.daily, named = d.time.findIndex((x, k) => k && new RegExp("\\b" + dayName(x, "long") + "\\b", "i").test(t)), i = named > 0 ? named : /\b(tomorrow|bukas)\b/i.test(t) ? 1 : 0;
+    if (i || /\b(highs?|lows?|today|tonight|later|ngayon)\b/i.test(t) && !/\b(now|currently)\b/i.test(t)) return { label: i > 1 ? dayName(d.time[i], "long") : i ? "Tomorrow" : "Today", value: Math.round(d.temperature_2m_min[i]) + "–" + Math.round(d.temperature_2m_max[i]) + "°", sub: d.precipitation_probability_max[i] + "% chance of rain" };
+    if (/\b(rain\w*|umbrella|ulan|maulan|payong)\b/i.test(t) && !/degree|°/i.test(t)) return { label: "Chance of rain", value: d.precipitation_probability_max[0] + "%", sub: "today" };
+    return { label: shown.place.split(",")[0] + " now", value: Math.round(c.temperature_2m) + "°", sub: SKY(c.weather_code) + ", feels like " + Math.round(c.apparent_temperature) + "°" };
+  }
+  if (b.show === "tasks") { const o = lists.notes.filter(n => !n.done); return { label: "Open tasks", value: String(o.length), sub: o[0]?.text || "All clear" }; }
+  if (b.show === "timers") { const n = [...timers].sort((x, y) => x.end - y.end)[0]; if (n) return { label: n.label, value: count(left(n)), sub: "left" }; }
+  if (b.show === "memory") return { label: "In memory", value: String(lists.memory.length), sub: lists.memory.at(-1)?.text || "" };
+  return b.tag ? { ...b.tag, sub: "" } : null;
+}
+function setFact(f) {
+  const box = $("#fact"); box.hidden = !f; if (!f) return; const v = $("#value"), was = v.textContent;
+  $("#flabel").textContent = f.label; $("#fsub").textContent = f.sub.length > 60 ? f.sub.slice(0, 58) + "…" : f.sub; v.classList.toggle("long", f.value.length > 9);
+  const n = /^(\d+)([°%]?)$/.exec(f.value); if (was === f.value) return;
+  if (!n || still.matches) { v.textContent = f.value; } else { const t0 = performance.now(), end = +n[1]; (function up() { const p = Math.min(1, (performance.now() - t0) / 600); v.textContent = Math.round(end * (1 - Math.pow(1 - p, 3))) + n[2]; if (p < 1 && brief.on) requestAnimationFrame(up); })(); }
+  if (!still.matches) box.animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" });
+}
+function showBeat(i) { const b = brief.beats[i]; if (!b || i === brief.beat) return; brief.beat = i; brief.show = b.show; caption(b.text); setFact(factFor(b)); light(b.show); }
+function sayWord(i, p) { showBeat(i); const all = $("#caption").children, len = [...all].map(s => s.textContent.length + 2), sum = len.reduce((a, b) => a + b, 0); let run = 0; [...all].forEach((s, k) => { s.classList.toggle("said", run <= p * sum); run += len[k]; }); }
+
+async function present(beats, run) {
+  wakeAudio(); openBrief(); brief.beats = beats; brief.beat = -1; brief.done = 0; $("#choices").replaceChildren();
+  const size = b => b.text.length + 6, total = beats.reduce((a, b) => a + size(b), 0);
+  // Her first sentence is voiced on its own, and the rest is prepared meanwhile, so she starts sooner without a gap later
+  const cuts = beats.length > 1 && total > 160 ? [[0, 1], [1, beats.length]] : [[0, beats.length]], texts = cuts.map(([a, b]) => beats.slice(a, b).map(x => x.text).join(" "));
+  const voices = naturalName() ? texts.map(t => { const p = fetchVoice(t, naturalName()); p.catch(() => {}); return p; }) : [];
+  let ok = true, before = 0;
+  for (let c = 0; c < cuts.length && brief.run === run; c++) {
+    const [a, b] = cuts[c], sizes = beats.slice(a, b).map(size), sum = sizes.reduce((x, y) => x + y, 0);
+    const at = p => { let run = 0, i = 0; while (i < sizes.length - 1 && p * sum > run + sizes[i]) run += sizes[i++]; sayWord(a + i, Math.min(1, (p * sum - run) / sizes[i])); brief.done = (before + p * sum) / total; };
+    ok = await speak(texts[c], at, voices[c], run);
+    if (brief.run !== run) return false;
+    if (settings.mute) { const t0 = performance.now(), ms = texts[c].length * 62; setState("speaking"); await new Promise(r => { stopSpeaking = r; (function go() { const p = Math.min(1, (performance.now() - t0) / ms); at(p); p < 1 && brief.run === run ? requestAnimationFrame(go) : r(); })(); }); stopSpeaking = () => {}; if (brief.run !== run) return false; }
+    before += sum;
+  }
+  const last = beats.at(-1); showBeat(beats.length - 1); $("#caption").querySelectorAll("span").forEach(s => s.classList.add("said")); brief.done = 1;
+  const ask = /\?$/.test(last.text) && /^(shall|should|would|do|does|did|want|can|could|are|is|need|may|gusto|kailangan)\b/i.test(last.text.replace(/^(so|and|also|anyway|okay),? /i, ""));
+  if (ask) $("#choices").replaceChildren(...["Yes", "No"].map((t, i) => { const b = el("button", i ? "" : "primary", t); b.onclick = () => { if (state === "ready") handle(t, true); }; return b; }));
+  const next = last.show === "weather" || beats.some(b => b.show === "weather") && beats.length < 4 ? "weather" : scene;
+  settle(next, ask ? 20000 : 6500);
+  return ok;
+}
+
+/* Particles that flow from one shape to the next */
+const MANY = 660, dust = Array.from({ length: MANY }, (_, i) => ({ p: [0, 0, 0], q: [0, 0, 0], kind: 0, n: NOISE[i % 512] })); let shape = "";
+const ball = (i, n, r, x = 0, y = 0, z = 0) => { const v = 1 - 2 * (i + .5) / n, h = Math.sqrt(1 - v * v), a = i * 2.39996; return [x + Math.cos(a) * h * r, y + v * r, z + Math.sin(a) * h * r]; };
+const PUFFS = [[-.52, -.04, 0, .34], [-.12, .17, .05, .46], [.34, .07, 0, .38], [.68, -.07, 0, .26], [.08, -.08, .22, .36]];
+const puff = (i, dy = 0, s = 1) => { const [x, y, z, r] = PUFFS[i % 5], q = ball(Math.floor(i / 5), 90, r, x, y, z); return [q[0] * s, Math.max(-.27, q[1]) * s + dy, q[2] * s]; };
+function shapeOf(show) {
+  const w = shown || weather, code = w?.current.weather_code ?? 3, day = w?.current.is_day !== 0, o = Math.max(1, Math.min(6, lists.notes.filter(n => !n.done).length));
+  return i => {
+    const f = i / MANY, r1 = NOISE[(i * 7) % 512], r2 = NOISE[(i * 13 + 5) % 512];
+    if (show === "weather") {
+      if (code === 0 || code === 1) { if (f < .62 || !day) return f < .62 ? [ball(i, MANY * .62, day ? .48 : .55), 0] : [[(r1 - .5) * 2.4, (r2 - .3) * 1.5, (NOISE[i % 512] - .5) * 1.4], 4]; const a = i % 12 / 12 * TAU, m = .6 + r1 * .36; return [[Math.cos(a) * m, Math.sin(a) * m, 0], 1]; }
+      if (code === 2) return f < .3 ? [ball(i, MANY * .3, .36, .46, .44, -.3), 1] : [puff(i, -.06), 0];
+      if (code === 3) return [puff(i, 0, 1.1), 0];
+      if (code < 50) return [[(r1 - .5) * 2, (i % 6 - 2.5) * .19, (r2 - .5) * 1], 0];
+      if (f < .56) return [puff(i, .34), 0];
+      if (code >= 95 && f > .86) { const u = (f - .86) / .14, z = [0, -.16, .06, -.12, .02]; const k = Math.min(3.99, u * 4), j = Math.floor(k); return [[z[j] + (z[j + 1] - z[j]) * (k - j) + .1, .12 - u * .95, .1], 3]; }
+      return [[(r1 - .5) * 1.5, r2, (NOISE[i % 512] - .5) * .7], 2];
+    }
+    if (show === "tasks") { const s = i % o, u = (Math.floor(i / o) / (MANY / o)) * 5, y = (s - (o - 1) / 2) * .26, e = u % 1; if (u < 4) return [[[-.8 + e * 1.6, y, -.5], [.8, y, -.5 + e], [.8 - e * 1.6, y, .5], [-.8, y, .5 - e]][Math.floor(u)], 0]; return [[-.55 + e * 1.0, y, r1 > .5 ? .15 : -.15], 1]; }
+    if (show === "timers") { if (f < .7) { const a = i / (MANY * .7) * TAU * 4, big = Math.floor(i / 4) % 5 === 0; return [[Math.sin(a) * (.9 - (i % 4) * (big ? .05 : .02)), Math.cos(a) * (.9 - (i % 4) * (big ? .05 : .02)), 0], 0]; } return [[0, (f - .7) / .3 * .72, 0], 5]; }
+    if (show === "memory") { const y = (f - .5) * 1.9, a = y * 5 + (i % 3 === 0 ? 0 : Math.PI), m = i % 3 === 2 ? (r1 - .5) * 1.1 : .55; return [[Math.cos(a) * m, y, Math.sin(a) * m], i % 3 === 2 ? 1 : 0]; }
+    if (show === "idea") { if (f < .34) return [ball(i, MANY * .34, .3), 1]; const k = i % 3, a = i / 220 * TAU * 1.01, x = Math.cos(a) * .95, y = Math.sin(a) * .95, b = k * Math.PI / 3; return [[x * Math.cos(b), x * Math.sin(b), y], 0]; }
+    return [ball(i, MANY, .95), 0];
+  };
+}
+function hologram(cx, cy, R, show, t, dt, hours) {
+  const key = show + (show === "weather" ? (shown || weather)?.current.weather_code + "" + (shown || weather)?.place : show === "tasks" ? lists.notes.filter(n => !n.done).length : "");
+  if (key !== shape) { const f = shapeOf(show); dust.forEach((d, i) => { [d.q, d.kind] = f(i); }); shape = key; }
+  const flat = show === "orb", ease = still.matches ? 1 : 1 - Math.exp(-dt / 170); brief.tilt += ((flat ? 0 : 1) - brief.tilt) * ease; const T = brief.tilt, squash = 1 - T * .72, by = cy + R * 1.02 * T, up = R * .06 * T;
+  const ringPt = (r, a, h = 0) => [cx + Math.cos(a) * r * R, by + Math.sin(a) * r * R * squash - h * R];
+  // light rising from the platform
+  if (T > .05) { const c = g.createLinearGradient(0, by, 0, cy - R * .8); c.addColorStop(0, ink("white", .26 * T)); c.addColorStop(1, ink("white", 0)); g.fillStyle = c; g.beginPath(); g.moveTo(cx - R * .5, by); g.lineTo(cx - R * 1.02, cy - R * .8); g.lineTo(cx + R * 1.02, cy - R * .8); g.lineTo(cx + R * .5, by); g.fill(); }
+  glow(cx, cy, R * 1.5, "white", .1 + energy * .1);
+  g.strokeStyle = ink("white", .8); g.lineWidth = 3; g.beginPath(); for (let i = 0; i < 54; i++) { const a = i / 54 * TAU + click(t, 1.9) * .2; g.moveTo(...ringPt(1.05, a)); g.lineTo(...ringPt(1.05, a + .06)); } g.stroke();
+  // platform blocks fill up as she gets through what she's saying
+  const lit = state === "speaking" || brief.done === 1 ? brief.done : 0; for (let i = 0; i < 36; i++) { const a = i / 36 * TAU - TAU / 4, b = a + TAU / 36 * .72, on = i / 36 < lit, q = [ringPt(1.13, a, up / R), ringPt(1.13, b, up / R), ringPt(1.25, b, up / R), ringPt(1.25, a, up / R)]; g.beginPath(); q.forEach((p, k) => g[k ? "lineTo" : "moveTo"](...p)); g.closePath(); g.fillStyle = on ? "#fff" : ink("amber", .35); g.fill(); g.strokeStyle = ink("white", on ? 1 : .55); g.lineWidth = 1; g.stroke(); if (T > .3 && Math.sin(a) > -.1) { g.beginPath(); g.moveTo(...q[2]); g.lineTo(q[2][0], q[2][1] + up); g.lineTo(q[3][0], q[3][1] + up); g.lineTo(...q[3]); g.fillStyle = ink("amber", on ? .8 : .3); g.fill(); g.stroke(); } }
+  g.strokeStyle = ink("white", .75); g.lineWidth = 1.4; g.beginPath(); for (let i = 0; i < 96; i++) { const a = i / 96 * TAU, m = .035 + Math.min(.2, bands[(i < 48 ? i : 95 - i) >> 1] * .5); g.moveTo(...ringPt(1.33, a)); g.lineTo(...ringPt(1.33 + m, a)); } g.stroke();
+  if (hours && T > .4) {           // the next 24 hours, standing around the platform: height is temperature, red means rain is likely
+    const lo = Math.min(...hours.temperature_2m), hi = Math.max(...hours.temperature_2m), order = Array.from({ length: 24 }, (_, i) => i).sort((a, b) => Math.sin(a / 24 * TAU) - Math.sin(b / 24 * TAU));
+    order.forEach(i => { const v = hours.temperature_2m[i]; if (v == null) return; const a = i / 24 * TAU - TAU * .75, h = (.08 + .34 * (v - lo) / (hi - lo + .01)) * (T - .4) / .6, [x, y] = ringPt(.9, a), wet = hours.precipitation_probability[i] >= 50; g.strokeStyle = i === 0 ? "#fff" : ink("white", wet ? 1 : .5); g.lineWidth = wet || !i ? 5 : 2.5; line(x, y, x, y - h * R); g.fillStyle = "#fff"; g.fillRect(x - 2, y - h * R - 2, 4, 4); });
+  }
+  const turnY = show === "timers" ? Math.sin(t * .5) * .25 : show === "weather" ? Math.sin(t * .35) * .45 : t * .35, c = Math.cos(turnY), s = Math.sin(turnY), pull = still.matches ? 1 : 1 - Math.exp(-dt / 210), size = R / 150;
+  const next = timers.length ? [...timers].sort((a, b) => a.end - b.end)[0] : null, hand = next ? -left(next) / (next.total / 1000 || 1) * TAU : 0, slow = (shown || weather)?.current.weather_code, fall = slow >= 70 && slow < 80 ? .16 : .85, loudness = Math.max(...bands);
+  dust.forEach((d, i) => {
+    let [x, y, z] = d.q; if (d.kind === 2) y = .02 - ((d.q[1] + t * fall * (.7 + d.n * .5)) % 1) * .95; if (d.kind === 5) { const m = d.q[1]; x = Math.sin(hand) * -m; y = Math.cos(hand) * m; }
+    if (show === "orb") { const w = 1 + (loudness * .28 + energy * .05) * Math.sin(y * 6 + t * 6) * Math.sin(x * 5 - t * 4); x *= w; y *= w; z *= w; }
+    const k = d.kind === 2 && Math.abs(d.p[1] - y) < .6 ? 1 : pull * (.65 + d.n * .7); d.p[0] += (x - d.p[0]) * Math.min(1, k); d.p[1] += (y - d.p[1]) * Math.min(1, k); d.p[2] += (z - d.p[2]) * Math.min(1, k);
+    const X = d.p[0] * c + d.p[2] * s, Z = d.p[2] * c - d.p[0] * s, near = (Z + 1.1) / 2.2, u = cx + X * R * .92, v = cy - (d.p[1] - Z * .16) * R * .92; let a = .28 + near * .72, col = "white";
+    if (d.kind === 1) col = show === "weather" ? "white" : "violet"; if (d.kind === 3) a = Math.sin(t * 7) * Math.sin(t * 2.3) > .2 ? 1 : .12; if (d.kind === 4) a = .3 + .7 * Math.abs(Math.sin(t + i)); g.fillStyle = ink(col, a);
+    const m = (1.2 + near * 1.7) * size * (d.kind === 3 || d.kind === 5 ? 1.7 : 1); d.kind === 2 ? g.fillRect(u, v, 1.6 * size, fall < .3 ? 2.4 * size : 9 * size) : g.fillRect(u - m / 2, v - m / 2, m, m);
+  });
+}
+function miniSky(x, y, s, code, g = canvas.getContext("2d")) {
+  const line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+  g.save(); g.translate(x, y); g.strokeStyle = g.fillStyle = "#fff"; g.lineWidth = 1.7; const cloud = (dx, dy, k) => { g.beginPath(); g.arc(dx - 6 * k, dy + 2 * k, 5 * k, Math.PI * .5, Math.PI * 1.5); g.arc(dx, dy - 3 * k, 6.5 * k, Math.PI * 1.1, Math.PI * 1.9); g.arc(dx + 7 * k, dy + 2 * k, 5 * k, -Math.PI * .5, Math.PI * .5); g.closePath(); g.stroke(); };
+  const sun = (dx, dy, r) => { g.beginPath(); g.arc(dx, dy, r, 0, 7); g.stroke(); for (let i = 0; i < 8; i++) { const a = i / 8 * TAU; line(dx + Math.cos(a) * (r + 3), dy + Math.sin(a) * (r + 3), dx + Math.cos(a) * (r + 6), dy + Math.sin(a) * (r + 6)); } };
+  g.scale(s, s); if (code < 2) sun(0, 0, 6); else if (code === 2) { sun(10, -9, 3.5); cloud(-2, 3, .95); } else if (code < 50) { cloud(0, 0, 1); if (code > 3) { line(-10, 11, 10, 11); } } else { cloud(0, -3, 1); if (code >= 95) { g.beginPath(); g.moveTo(2, 5); g.lineTo(-3, 11); g.lineTo(2, 11); g.lineTo(-2, 17); g.stroke(); } else [-6, 0, 6].forEach(k => code >= 70 && code < 80 ? g.fillRect(k - 1, 9, 3, 3) : line(k, 7, k - 2, 13)); }
+  g.restore();
+}
+const dayName = (iso, how) => new Date(iso + "T12:00").toLocaleDateString("en-US", { weekday: how });
+const hourName = iso => { const h = +iso.slice(11, 13); return (h % 12 || 12) + (h < 12 ? " AM" : " PM"); };
+const clockName = iso => { const h = +iso.slice(11, 13); return (h % 12 || 12) + ":" + iso.slice(14, 16) + (h < 12 ? " AM" : " PM"); };
+function weatherCard(w) {       // stays in the conversation; tap it to see the full view again
+  const b = el("button", "wcard"), q = el("canvas"), d = el("div"); q.width = q.height = 104;
+  d.append(el("b", "", Math.round(w.current.temperature_2m) + "°"), el("span", "", w.place.split(",")[0]), el("small", "", SKY(w.current.weather_code) + ", " + Math.round(w.daily.temperature_2m_min[0]) + "–" + Math.round(w.daily.temperature_2m_max[0]) + "°"));
+  const c = q.getContext("2d"); c.scale(2, 2); miniSky(26, 25, 1.45, w.current.weather_code, c); b.append(q, d); b.setAttribute("aria-label", "Show the weather for " + w.place);
+  b.onclick = () => { shown = w; shutBrief(); go("weather"); }; post(b);
+}
+function drawBrief(t, dt) {
+  const T = brief.tilt, room = Math.max(150, H - $("#brief").offsetHeight - 22), R = Math.max(40, Math.min(W * .3, room / (3.1 - .62 * T))), cx = W / 2, cy = room * (.5 - .1 * T) + 6, box = document.querySelector(".lit"), w = shown || weather;
+  if (box) {                    // a moving line from her to the panel she is talking about
+    const p = box.getBoundingClientRect(), s = stage.getBoundingClientRect(), y = p.top + p.height / 2 - s.top;
+    if (p.width && y > 0 && y < H && p.right <= s.left + 4) { const y1 = cy + R * T, x1 = cx - R * 1.3, m = Math.max(16, x1 * .45); g.strokeStyle = "#fff"; g.lineWidth = 2; g.setLineDash([9, 7]); g.lineDashOffset = still.matches ? 0 : t * 42; g.beginPath(); g.moveTo(x1, y1); g.lineTo(m, y1); g.lineTo(Math.max(8, m - 26), y); g.lineTo(0, y); g.stroke(); g.setLineDash([]); g.fillStyle = "#fff"; g.beginPath(); g.arc(x1, y1, 4, 0, 7); g.fill(); }
+  }
+  hologram(cx, cy, R, brief.show, t, dt, brief.show === "weather" && w ? w.hourly : null);
+}
+drawScene.weather = (t, k, dt) => {
+  const w = shown || weather, pad = 12;
+  if (!w) { text(settings.city ? "Weather for " + settings.city + " isn't available." : "Set your home city in Settings.", W / 2, H / 2, 17, "#fff", "center"); return; }
+  const c = w.current, d = w.daily, h = w.hourly, n = Math.min(24, h.temperature_2m.length), days = Math.min(d.time.length, W < 420 ? 5 : 7), dayH = 132, chartH = Math.max(84, Math.min(150, H * .24)), top = H - dayH - chartH - 44, R = Math.max(40, Math.min(W * .19, top / 2.75)), cx = Math.max(R * 1.36, W * .29), cy = top * .42;
+  brief.done = 0; hologram(cx, cy, R, "weather", t, dt, h);
+  const x = Math.min(W - 180, cx + R * 1.36 + 26), size = Math.max(40, Math.min(84, top * .27)), base = Math.max(30, cy - size * .72);
+  g.save(); g.globalAlpha = k; text(fit(w.place, W - x - 8, 18), x, base, 18); text(Math.round(c.temperature_2m) + "°", x - 3, base + size * .95, size); text(SKY(c.weather_code), x, base + size + 24, 19);
+  [["Feels like", Math.round(c.apparent_temperature) + "°"], ["Humidity", c.relative_humidity_2m + "%"], ["Wind", Math.round(c.wind_speed_10m) + " km/h"], ["Sunrise", clockName(d.sunrise[0])], ["Sunset", clockName(d.sunset[0])]].forEach(([a, b], i) => { const y = base + size + 50 + i * 21; if (y > top + 2) return; text(a, x, y, 15, "#f9cfcc"); text(b, x + 92, y, 15); });
+  // next 24 hours: line is temperature, bars are the chance of rain
+  const y0 = top + 26, y1 = y0 + chartH - 24, lo = Math.min(...h.temperature_2m), hi = Math.max(...h.temperature_2m), px = i => pad + 26 + (W - pad * 2 - 52) * i / (n - 1), py = v => y1 - 14 - (v - lo) / (hi - lo + .01) * (y1 - y0 - 34), shownTo = (n - 1) * k, step = W < 520 ? 6 : 4;
+  text("Next 24 hours", pad, y0 - 10, 15); g.fillStyle = "#fff"; g.fillRect(W - pad - 236, y0 - 16, 16, 3); text("Temperature", W - pad - 214, y0 - 10, 14, "#f9cfcc"); g.fillStyle = ink("violet", .75); g.fillRect(W - pad - 118, y0 - 20, 10, 10); text("Rain chance", W - pad - 102, y0 - 10, 14, "#f9cfcc");
+  const bw = (px(1) - px(0)) * .62; for (let i = 0; i < n; i++) { const v = h.precipitation_probability[i] / 100 * (y1 - y0) * k; g.fillStyle = ink("violet", .5); g.fillRect(px(i) - bw / 2, y1 - v, bw, v); }
+  g.strokeStyle = ink("white", .45); g.lineWidth = 1; line(pad, y1, W - pad, y1); g.strokeStyle = "#fff"; g.lineWidth = 2.6; g.lineJoin = "round"; g.beginPath(); for (let i = 0; i <= shownTo; i++) g[i ? "lineTo" : "moveTo"](px(i), py(h.temperature_2m[i])); g.stroke();
+  for (let i = 0; i < n; i += step) { if (i <= shownTo) { g.fillStyle = "#fff"; g.beginPath(); g.arc(px(i), py(h.temperature_2m[i]), 3.5, 0, 7); g.fill(); text(Math.round(h.temperature_2m[i]) + "°", px(i), py(h.temperature_2m[i]) - 9, 15, "#fff", "center"); } text(i ? hourName(h.time[i]) : "Now", px(i), y1 + 17, 14, "#f9cfcc", "center"); }
+  // the week: each bar runs from that day's low to its high
+  const cw = (W - pad * 2) / days, yd = H - dayH + 4, min = Math.min(...d.temperature_2m_min.slice(0, days)), max = Math.max(...d.temperature_2m_max.slice(0, days));
+  for (let i = 0; i < days; i++) { const X = pad + cw * i, m = X + cw / 2, a = d.temperature_2m_min[i], b = d.temperature_2m_max[i], bar = Math.min(cw - 26, 84), at = v => m - bar / 2 + (v - min) / (max - min + .01) * bar; g.fillStyle = i ? "rgba(90,6,16,.55)" : "rgba(194,21,36,.9)"; g.fillRect(X + 3, yd, cw - 6, dayH - 10); g.strokeStyle = ink("white", i ? .4 : 1); g.lineWidth = 1.2; g.strokeRect(X + 3, yd, cw - 6, dayH - 10); text(i ? dayName(d.time[i], "short") : "Today", m, yd + 20, 15, "#fff", "center"); miniSky(m, yd + 43, 1.15, d.weather_code[i]); text(Math.round(a) + "–" + Math.round(b) + "°", m, yd + 85, 16, "#fff", "center"); g.fillStyle = ink("white", .25); g.fillRect(m - bar / 2, yd + 93, bar, 4); g.fillStyle = "#fff"; g.fillRect(at(a), yd + 93, Math.max(4, at(b) - at(a)), 4); text((d.precipitation_probability_max[i] ?? "–") + "% rain", m, yd + 114, 14, "#f9cfcc", "center"); }
+  g.restore();
+};
 
 /* ---------- Settings and start-up ---------- */
 $("#key").oninput = e => { settings.key = e.target.value.trim(); store.set("settings", settings); };
@@ -931,7 +1116,9 @@ document.addEventListener("pointerdown", e => {
   p.animate([{ transform: "translate(-50%,-50%) scale(.2) rotate(0)", opacity: 1 }, { transform: "translate(-50%,-50%) scale(1.5) rotate(45deg)", opacity: 0 }], { duration: 480, easing: "cubic-bezier(.2,.8,.2,1)" }).onfinish = () => p.remove();
 });
 // drag to turn the reactor
-let grab = null; canvas.onpointerdown = e => { if (scene === "reactor") { grab = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); } };
+let grab = null; canvas.onclick = () => { if (brief.on && state === "speaking") halt(); };
+$(".left .panel").onclick = () => { if (state === "ready") { shown = null; go("weather"); } };
+canvas.onpointerdown = e => { if (scene === "reactor") { grab = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); } };
 canvas.onpointermove = e => { if (!grab) return; turn[0] += (e.clientX - grab[0]) * .006; turn[1] = Math.max(-.9, Math.min(.9, turn[1] + (e.clientY - grab[1]) * .004)); grab = [e.clientX, e.clientY]; };
 canvas.onpointerup = canvas.onpointercancel = () => { grab = null; };
 navigator.storage?.persist?.();
